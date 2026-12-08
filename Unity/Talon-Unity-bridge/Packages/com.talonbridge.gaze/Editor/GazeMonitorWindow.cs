@@ -14,6 +14,7 @@ namespace TalonBridge.Gaze.Editor
         [SerializeField] private UdpGazeProvider provider;
         [SerializeField] private GazePointer pointer;
         [SerializeField] private GazeWorldPointer worldPointer;
+        [SerializeField] private GazeWorldPointer2D worldPointer2D;
         [SerializeField] private bool showSource;
 
         private Vector2 scroll;
@@ -113,6 +114,8 @@ namespace TalonBridge.Gaze.Editor
                 "Pointer", pointer, typeof(GazePointer), true);
             worldPointer = (GazeWorldPointer)EditorGUILayout.ObjectField(
                 "World Pointer", worldPointer, typeof(GazeWorldPointer), true);
+            worldPointer2D = (GazeWorldPointer2D)EditorGUILayout.ObjectField(
+                "World Pointer 2D", worldPointer2D, typeof(GazeWorldPointer2D), true);
             EditorGUI.indentLevel--;
         }
 
@@ -161,6 +164,7 @@ namespace TalonBridge.Gaze.Editor
 
             DrawTarget();
             DrawWorld();
+            DrawWorld2D();
             DrawTransport();
         }
 
@@ -219,6 +223,33 @@ namespace TalonBridge.Gaze.Editor
             EditorGUI.indentLevel--;
         }
 
+        private void DrawWorld2D()
+        {
+            if (worldPointer2D == null)
+            {
+                return;
+            }
+
+            EditorGUILayout.Space(2f);
+            EditorGUILayout.LabelField("2D", EditorStyles.boldLabel);
+            EditorGUI.indentLevel++;
+
+            if (worldPointer2D.HasWorldPosition)
+            {
+                Vector3 world = worldPointer2D.GazePositionWorld;
+                Row("Position", $"{world.x:F2}, {world.y:F2}, {world.z:F2}");
+                Row("Hit", worldPointer2D.HasWorldHit && worldPointer2D.HitCollider != null
+                    ? worldPointer2D.HitCollider.name
+                    : "none (fallback plane)");
+            }
+            else
+            {
+                Row("Position", "none");
+            }
+
+            EditorGUI.indentLevel--;
+        }
+
         private void DrawTransport()
         {
             if (provider == null)
@@ -254,6 +285,46 @@ namespace TalonBridge.Gaze.Editor
                 : $"{surface.x:F0}, {surface.y:F0}  {surface.width:F0} x {surface.height:F0}");
 
             EditorGUI.indentLevel--;
+
+            DrawCalibration();
+        }
+
+        private void DrawCalibration()
+        {
+            EditorGUILayout.Space(2f);
+            EditorGUILayout.LabelField("Calibration", EditorStyles.boldLabel);
+            EditorGUI.indentLevel++;
+
+            string state;
+            if (provider.CalibrationPending)
+            {
+                state = "waiting for Talon";
+            }
+            else if (!provider.CanRequestCalibration)
+            {
+                state = "unavailable (Talon not sending)";
+            }
+            else
+            {
+                state = "ready";
+            }
+
+            Row("State", state);
+            Row("Last acknowledged", provider.LastAcknowledgedCalibration < 0
+                ? "none"
+                : $"request {provider.LastAcknowledgedCalibration}");
+
+            using (new EditorGUI.DisabledScope(
+                       !provider.CanRequestCalibration || provider.CalibrationPending))
+            {
+                Rect line = EditorGUI.IndentedRect(EditorGUILayout.GetControlRect());
+                if (GUI.Button(line, "Request calibration"))
+                {
+                    provider.RequestCalibration();
+                }
+            }
+
+            EditorGUI.indentLevel--;
         }
 
         private static void Row(string label, string value)
@@ -266,6 +337,7 @@ namespace TalonBridge.Gaze.Editor
             provider = FindFirst(provider);
             pointer = FindFirst(pointer);
             worldPointer = FindFirst(worldPointer);
+            worldPointer2D = FindFirst(worldPointer2D);
             Repaint();
         }
 

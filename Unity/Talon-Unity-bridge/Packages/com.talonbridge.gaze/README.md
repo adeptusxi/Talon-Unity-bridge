@@ -8,8 +8,8 @@ implementing the interface.
 
 ## Installation
 
-Unity 6000.0 or newer. Depends on `com.unity.ugui` and
-`com.unity.modules.physics`. The Gaze Shaders sample also needs URP; nothing
+Unity 6000.0 or newer. Depends on `com.unity.ugui`,
+`com.unity.modules.physics` and `com.unity.modules.physics2d`. The Gaze Shaders sample also needs URP; nothing
 else depends on a render pipeline.
 
 In Package Manager, **Add package from git URL**:
@@ -69,6 +69,12 @@ Or subscribe:
 GazeService.SampleReceived += sample => { ... };
 ```
 
+`GazeService.TimeSinceValidSample` gives the seconds since the active provider
+last had a valid sample, for example to pause or show a "look at the screen"
+prompt after gaze has been lost for a while. It is infinity when there is no
+active provider or it has never had a valid sample, and follows the active
+provider when that changes.
+
 ## Coordinates
 
 Normalized gaze is `0,0` at the **top-left** of the game window and `1,1` at the
@@ -107,6 +113,9 @@ superseded samples are discarded rather than queued.
 as invalid.
 `Retry Interval` is how long the receiver waits before reopening the socket
 after a failure.
+`Command Port` (5006) is where calibration requests are sent, on `127.0.0.1`
+only; it must match `COMMAND_PORT` in the Talon script.
+`Calibration Ack Timeout` is how long to wait for Talon to confirm a request.
 
 `Diagnostics` exposes packets received, parse errors, invalid packets, packet
 rate, time since the last packet, transport latency and the last socket error.
@@ -216,6 +225,37 @@ in use is destroyed or disabled, so camera switches are followed.
 
 `GameObject ▸ Talon Gaze Bridge ▸ Gaze World Pointer` creates one.
 
+## 2D Interaction
+
+`GazeWorldPointer2D` is the 2D-physics counterpart of `GazeWorldPointer`. It
+casts the gaze ray from the camera against 2D colliders, testing each collider
+at its own z (Unity treats a 2D collider as flat at its Transform's z), and
+reports the one nearest the camera. Sprites can sit at different depths, and
+orthographic and perspective (parallax) cameras both work.
+
+| Member | Meaning |
+| --- | --- |
+| `GazePositionWorld` | World position under the gaze: on the hit collider's z, or on the fallback plane |
+| `HasWorldHit` | A 2D collider was hit |
+| `HasWorldPosition` | A usable position exists, from a hit or the fallback plane |
+| `HitCollider` | The nearest `Collider2D` along the gaze ray, or null |
+| `GazeRay` | The ray from the camera through the gaze point |
+| `HitColliderChanged` | Raised when the collider under the gaze changes, including to null |
+
+Settings: `Source Camera` (empty uses `Camera.main`), `Provider` (empty follows
+the active provider), `Layer Mask`, `Max Distance` (from the camera's near
+plane), `Include Triggers` (off by default, independent of the project's
+`Queries Hit Triggers` setting), and `Fallback Plane Z`, the world z used for
+the position when nothing is hit (0 by default).
+
+When gaze is invalid, `HasWorldPosition` and `HasWorldHit` are false and
+`GazePositionWorld` keeps its last value.
+
+The nearest collider is decided by depth along the ray, not by sorting layer or
+order in layer. Colliders at the same z have no defined order, so in a game
+that keeps every sprite at one z and orders them with sorting layers, use
+`Layer Mask` to leave background colliders out.
+
 ## Shaders
 
 `GazeShaderGlobals` publishes gaze as global shader properties, so any shader
@@ -280,6 +320,56 @@ broken when tracking is lost, so a blink is not drawn as a line.
 The overlay is part of the Game view. When recording with Unity Recorder,
 capture **Game View**; a targeted camera capture does not include it.
 
+## Calibration
+
+Talon's eye-tracker calibration can be started from inside the game.
+`UdpGazeProvider` implements `IGazeCalibration`; `MouseGazeProvider` does not.
+
+**From a button.** Add `Gaze Calibrate Button` to a uGUI `Button`. Clicking it
+asks Talon to calibrate.
+
+| Setting | Meaning |
+| --- | --- |
+| `Provider` | Provider to calibrate. Empty uses the active provider. |
+| `Disable When Unavailable` | Makes the button non-interactable while no request can be sent (the provider does not support calibration, or Talon is not running) and while a request waits for Talon to confirm it. Only re-enables what it disabled. |
+| `On Requested` | Raised when a request is sent. |
+| `On Acknowledged` | Raised when Talon confirms it received the request. |
+| `On Timed Out` | Raised when Talon did not confirm within `Calibration Ack Timeout`. |
+
+To start calibration by dwell as well, add a `GazeInteractable` to the button
+and point its `On Activated` event at `GazeCalibrateButton.Request`. A mouse
+click is more dependable, since gaze is least accurate when calibration is
+needed.
+
+**From code.**
+
+```csharp
+if (GazeService.CanRequestCalibration)
+{
+    GazeService.RequestCalibration();
+}
+```
+
+`RequestCalibration()` returns false, and sends nothing, when the active
+provider does not support calibration or Talon is not running. For
+confirmation, use the provider directly:
+
+```csharp
+if (GazeService.Active is IGazeCalibration calibration)
+{
+    calibration.CalibrationAcknowledged += OnCalibrationStarted;
+    calibration.CalibrationTimedOut += OnCalibrationNotStarted;
+}
+```
+
+`CanRequestCalibration` is true while the provider is enabled and packets from
+Talon arrived within the last second. `CalibrationPending` is true from a
+request until it is acknowledged or times out.
+
+Talon shows the calibration over the game on the macOS main display. Gaze
+resumes on its own when calibration ends. Acknowledgement means Talon started
+the calibration, not that it completed.
+
 ## Cursors
 
 | Component | Use |
@@ -293,8 +383,10 @@ live in the Talon Gaze Monitor.
 ## Talon Gaze Monitor
 
 `Window ▸ Talon Gaze Monitor` shows validity, coordinates, the current target
-and its dwell progress, the 3D position and hit, and the socket status, packet
-rate, latency, counters and resolved surface rect.
+and its dwell progress, the 3D and 2D positions and hits, and the socket status, packet
+rate, latency, counters and resolved surface rect. Its Calibration section
+shows whether a request can be sent, the last acknowledged request, and has a
+`Request calibration` button.
 
 `GazeInteractable` also has a live dwell readout in its own inspector, and warns
 when an element has nothing wired to it or the scene has no `GazePointer`.
@@ -307,12 +399,13 @@ Import from the Samples tab in Package Manager.
 | --- | --- |
 | UI Interaction Feedback | `RadialFillGazeFeedback`, `ScaleGazeFeedback`, `OutlineGazeFeedback` |
 | 3D Interaction | `GazeWorldMarker`, which follows the estimated 3D gaze position |
+| 2D Interaction | `GazeWorldMarker2D`, which follows the 2D gaze position from `GazeWorldPointer2D` |
 | Gaze Shaders | URP shaders that react to gaze: `GazeFocusColor` (fullscreen), `GazeGlow` (3D object), `GazeUISpotlight` (UI) |
 
 ## Not supported
 
 - **Multiple monitors and secondary displays.** Gaze is normalized against the
-  main screen.
+  main screen, and Talon's calibration appears on the main screen.
 - **Focal depth.** The tracker reports a direction, not a depth, so
   `GazeWorldPointer` returns the first surface along the gaze ray. Objects on
   the same line of sight cannot be told apart.
@@ -331,6 +424,9 @@ Import from the Samples tab in Package Manager.
 | UI ignores the mouse as well | With the Input System backend the `EventSystem` needs `InputSystemUIInputModule`, not `StandaloneInputModule`. |
 | 3D position never updates | No camera is tagged `MainCamera` and `Source Camera` is empty, or `Layer Mask` excludes the geometry. |
 | `ParseErrors` climbing | Something other than the bridge is sending to the port. |
+| Calibrate button stays disabled | Talon is not running, the bridge script is an older version without the command listener, or the active provider is `MouseGazeProvider`. |
+| Calibration request times out | The Talon script cannot bind `COMMAND_PORT` (see `~/.talon/talon.log`), `Command Port` does not match it, or no tracker is attached. |
+| Calibration appears on another monitor | Talon always calibrates on the macOS main display. Move the game there, or make the tracker's monitor the main display. |
 | Shader effects do not react | No enabled `GazeShaderGlobals` in the scene. For world-space effects, its `World Pointer` is empty or the gaze ray hits no collider. |
 | Spectator cursor is hard to see | White on a light background. Enable `Show Outline` or change `Cursor Color`. |
 | Spectator view missing from a recording | The recorder is capturing a targeted camera. Capture the Game view. |

@@ -46,7 +46,16 @@ namespace TalonBridge.Gaze.Editor
             Place(go, command, "Create Gaze World Pointer");
         }
 
-        [MenuItem("GameObject/Talon Gaze Bridge/Gaze Shader Globals", false, 14)]
+        [MenuItem("GameObject/Talon Gaze Bridge/Gaze World Pointer 2D", false, 14)]
+        private static void CreateWorldPointer2D(MenuCommand command)
+        {
+            var go = new GameObject("Gaze World Pointer 2D");
+            go.AddComponent<GazeWorldPointer2D>();
+
+            Place(go, command, "Create Gaze World Pointer 2D");
+        }
+
+        [MenuItem("GameObject/Talon Gaze Bridge/Gaze Shader Globals", false, 15)]
         private static void CreateShaderGlobals(MenuCommand command)
         {
             var go = new GameObject("Gaze Shader Globals");
@@ -55,7 +64,7 @@ namespace TalonBridge.Gaze.Editor
             Place(go, command, "Create Gaze Shader Globals");
         }
 
-        [MenuItem("GameObject/Talon Gaze Bridge/Gaze Spectator View", false, 15)]
+        [MenuItem("GameObject/Talon Gaze Bridge/Gaze Spectator View", false, 16)]
         private static void CreateSpectatorView(MenuCommand command)
         {
             var go = new GameObject("Gaze Spectator View", typeof(RectTransform));

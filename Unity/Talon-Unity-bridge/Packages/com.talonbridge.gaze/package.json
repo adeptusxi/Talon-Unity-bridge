@@ -7,6 +7,7 @@
   "dependencies": {
     "com.unity.ugui": "2.0.0",
     "com.unity.modules.physics": "1.0.0",
+    "com.unity.modules.physics2d": "1.0.0",
     "com.unity.modules.imgui": "1.0.0"
   },
   "keywords": [
@@ -27,6 +28,11 @@
       "displayName": "3D Interaction",
       "description": "Marker showing the estimated 3D gaze position from GazeWorldPointer.",
       "path": "Samples~/World3D"
+    },
+    {
+      "displayName": "2D Interaction",
+      "description": "Marker showing the 2D gaze position and hit from GazeWorldPointer2D.",
+      "path": "Samples~/World2D"
     },
     {
       "displayName": "Gaze Shaders",

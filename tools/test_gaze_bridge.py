@@ -25,6 +25,7 @@ BRIDGE = os.path.join(
 # Not the bridge's default port, so a bridge running under Talon cannot feed
 # packets into this test.
 PORT = 5099
+COMMAND_PORT = 5098
 
 SCREEN = (0, 0, 1728, 1117)
 WINDOW = (100, 50, 800, 600)
@@ -73,8 +74,11 @@ def _install_stubs():
     app = types.ModuleType("talon.app")
     app.register = lambda name, fn: None
 
+    actions = types.SimpleNamespace(tracking=_Tracking())
+
     talon = types.ModuleType("talon")
     talon.ui, talon.cron, talon.app = ui, cron, app
+    talon.actions = actions
 
     eye_mouse = types.ModuleType("talon_plugins.eye_mouse")
     eye_mouse.tracker = _Tracker()
@@ -90,6 +94,19 @@ def _install_stubs():
         "talon_plugins.eye_mouse": eye_mouse,
     })
     return eye_mouse
+
+
+class _Tracking:
+    """Stands in for actions.tracking; counts calibrate() calls."""
+
+    def __init__(self):
+        self.calls = 0
+        self.fail = False
+
+    def calibrate(self):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("no tracker")
 
 
 class _Tracker:
@@ -142,6 +159,8 @@ def main() -> int:
     gb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gb)
     gb.PORT = PORT
+    gb.COMMAND_PORT = COMMAND_PORT
+    tracking = sys.modules["talon"].actions.tracking
 
     rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     rx.bind(("127.0.0.1", PORT))
@@ -209,13 +228,106 @@ def main() -> int:
     cb(object())
     packets["malformed_frame"] = recv()
 
+    # -- commands --------------------------------------------------------
+
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    cmd_addr = ("127.0.0.1", COMMAND_PORT)
+
+    def command(payload, settle=0.15):
+        if isinstance(payload, dict):
+            payload = json.dumps(payload)
+        tx.sendto(payload.encode() if isinstance(payload, str) else payload,
+                  cmd_addr)
+        time.sleep(settle)
+
+    def drain():
+        rx.settimeout(0.05)
+        try:
+            while True:
+                rx.recv(4096)
+        except socket.timeout:
+            pass
+        rx.settimeout(2.0)
+
+    # No "cal" field before any request has been handled.
+    drain()
+    assert "cal" not in recv()
+
+    # Malformed and unknown commands are counted and ignored.
+    for bad in (b"\xff\xfe", "not json", "[1]", {"cmd": "reboot", "id": 1},
+                {"cmd": "calibrate"}, {"cmd": "calibrate", "id": "7"},
+                {"cmd": "calibrate", "id": True}):
+        command(bad, settle=0.02)
+    time.sleep(0.1)
+    gb.commands._tick()
+    assert tracking.calls == 0
+    assert gb.commands.rejected == 7, gb.commands.rejected
+
+    # A request runs on the main-thread tick, not on receipt.
+    command({"v": 1, "cmd": "calibrate", "id": 5})
+    assert tracking.calls == 0
+    gb.commands._tick()
+    assert tracking.calls == 1 and gb.commands.last_cal_id == 5
+    gb.commands._tick()
+    assert tracking.calls == 1
+
+    # The handled id is acknowledged in gaze packets.
+    drain()
+    m = packets["acknowledged"] = recv()
+    assert m["cal"] == 5, m
+
+    # Within the cooldown a request is acknowledged without a second start.
+    command({"v": 1, "cmd": "calibrate", "id": 6})
+    gb.commands._tick()
+    assert tracking.calls == 1 and gb.commands.last_cal_id == 6
+    assert gb.commands.coalesced == 1
+
+    # Several requests between ticks collapse to the newest.
+    gb.commands.last_start = None
+    command({"v": 1, "cmd": "calibrate", "id": 7}, settle=0.02)
+    command({"v": 1, "cmd": "calibrate", "id": 8})
+    gb.commands._tick()
+    assert tracking.calls == 2 and gb.commands.last_cal_id == 8
+
+    # A failing calibrate action is contained and not acknowledged.
+    gb.commands.last_start = None
+    tracking.fail = True
+    command({"v": 1, "cmd": "calibrate", "id": 9})
+    gb.commands._tick()
+    assert gb.commands.failed == 1 and gb.commands.last_cal_id == 8
+    tracking.fail = False
+
+    status = gb.bridge_status()
+    assert "  listening" in status, status
+
     gb.bridge_stop()
     assert eye_mouse.tracker.callbacks["gaze"] == []
+
+    # Stopping releases the command port.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(cmd_addr)
+
+    # While the port is taken the listener retries without raising, and
+    # binds once the port is free.
+    gb.bridge_start()
+    time.sleep(0.2)
+    assert gb.commands.sock is None and gb.commands.bind_error
+    probe.close()
+    deadline = time.time() + gb.COMMAND_RETRY + 1.0
+    while gb.commands.sock is None and time.time() < deadline:
+        time.sleep(0.05)
+    assert gb.commands.sock is not None
+    gb.bridge_stop()
+    tx.close()
 
     if "-v" in sys.argv:
         print(json.dumps(packets, indent=1))
     print(f"frames={gb.sender.frames} sent={gb.sender.sent} "
           f"dropped={gb.sender.dropped} invalid={gb.sender.invalid}")
+    print(f"commands: received={gb.commands.received} "
+          f"rejected={gb.commands.rejected} "
+          f"calibrations={gb.commands.calibrations} "
+          f"coalesced={gb.commands.coalesced} failed={gb.commands.failed}")
     print("ALL CHECKS PASSED")
     return 0
 

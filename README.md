@@ -8,7 +8,7 @@ This project was developed with the assistance of Claude Code.
 
 ## Overview 
 Talon reads the eye tracker, a Talon script streams the gaze point to a local
-UDP port, and a Unity package receives it and exposes it to game code for interactions with UI, 3D scenes, and shaders. All traffic is loopback only; no gaze data leaves the local machine.
+UDP port, and a Unity package receives it and exposes it to game code for interactions with UI, 3D scenes, and shaders. The game can also ask Talon to start its eye-tracker calibration. All traffic is loopback only; no gaze data leaves the local machine.
 
 ## Repository layout
 
@@ -56,9 +56,9 @@ ln -s "$PWD/talon/gaze_bridge.py" ~/.talon/user/gaze_bridge.py
 ```
 
 Talon loads it at once and reloads it whenever the file is saved. It logs
-`[gaze_bridge] streaming gaze to 127.0.0.1:5005`, followed by
-`[gaze_bridge] attached to tracker …` once a tracker is present. The log is at
-`~/.talon/talon.log`.
+`[gaze_bridge] streaming gaze to 127.0.0.1:5005, commands on 127.0.0.1:5006`,
+and `[gaze_bridge] attached to tracker …` whenever it connects to a tracker,
+which can come before or after that line. The log is at `~/.talon/talon.log`.
 
 ### 2. Check the stream
 
@@ -104,6 +104,7 @@ Everything is under `GameObject ▸ Talon Gaze Bridge`:
 3. Add a `GazeInteractable` component to each UI element that should react to
    gaze. Wire its `Activated` event in the inspector or from code.
 4. **Gaze World Pointer** adds the 3D gaze position, if the game needs one.
+   For a 2D game, use **Gaze World Pointer 2D** instead.
 
 ### 5. Use gaze from code
 
@@ -160,6 +161,9 @@ Settings and API for each are in the
   UI Interaction Feedback sample.
 - **3D gaze.** `GazeWorldPointer` raycasts from the camera through the gaze
   point and reports the world position and the collider under it.
+- **2D gaze.** `GazeWorldPointer2D` casts the gaze ray against 2D colliders,
+  each at its own z, and reports the nearest `Collider2D` and the world
+  position under the gaze.
 - **Smoothing.** Off by default. Add `OneEuroGazeFilter` or
   `MovingAverageGazeFilter` to the gaze rig.
 - **Gaze shaders.** `GazeShaderGlobals` publishes gaze to all shaders. The Gaze
@@ -168,6 +172,9 @@ Settings and API for each are in the
   the game for streams and recordings.
 - **Debug view.** `GazeDebugCursor` for diagnostics, `GazeCanvasCursor` for a
   cursor styled as part of the UI.
+- **In-game calibration.** `GazeCalibrateButton` on a uGUI Button, or
+  `GazeService.RequestCalibration()` from code, starts Talon's eye-tracker
+  calibration without leaving the game.
 - **Talon Gaze Monitor.** `Window ▸ Talon Gaze Monitor` shows live gaze
   coordinates, the current target, the 3D position and transport statistics.
 
@@ -196,6 +203,8 @@ Constants at the top of `talon/gaze_bridge.py`:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `HOST` / `PORT` | `127.0.0.1` / `5005` | UDP destination. `PORT` must match `Port` on the Unity receiver |
+| `COMMAND_PORT` | `5006` | Port the script listens on, on `HOST` only, for commands from Unity. Must match `Command Port` on the Unity receiver |
+| `COMMAND_COOLDOWN` | `3.0` s | A calibrate request this soon after a calibration started is acknowledged without starting another |
 | `MAX_RATE_HZ` | `0` | `0` sends every frame; otherwise caps the send rate |
 | `HEARTBEAT_INTERVAL` | `0.25` s | Idle "gaze invalid" packet interval |
 | `WINDOW_MATCH` | `("unity",)` | Substrings matched against a window's app name, bundle id and executable path |
@@ -218,7 +227,7 @@ Talon REPL (`~/.talon/bin/repl`).
 
 `tools/test_gaze_bridge.py` loads the bridge against stub Talon modules and
 asserts the emitted packets: eye combination, validity, window mapping,
-heartbeat and shutdown.
+heartbeat, command handling and shutdown.
 
 ```sh
 python3 tools/test_gaze_bridge.py      # -v dumps the packets
@@ -248,6 +257,7 @@ earlier one.
 | `title` | Matched window title, truncated to 64 characters |
 | `wx`, `wy` | Gaze normalized to the Unity window, `0,0` = its top-left |
 | `in` | `1` when `wx`/`wy` fall inside `[0, 1]` |
+| `cal` | Id of the last calibration request handled (see below). Absent until one has been |
 
 Invalid samples are sent as `ok:0` without coordinates, so tracking loss
 reaches the consumer immediately rather than through a timeout. While no frames
@@ -257,10 +267,31 @@ bridge from a stopped one.
 A compact binary encoding is a possible future optimization; at ~90 Hz over
 loopback, JSON is not a bottleneck.
 
+### Commands (Unity → Talon)
+
+The script listens on `127.0.0.1:5006` for one JSON object per datagram:
+
+```json
+{"v":1,"cmd":"calibrate","id":7}
+```
+
+`calibrate` is the only command. It runs Talon's `tracking.calibrate()` action
+on Talon's main thread, at most 100 ms after it arrives. `id` is a positive
+integer chosen by the sender. Talon acknowledges by including `"cal":7` in
+every gaze packet after it. If several requests arrive between checks, only
+the newest is handled. A request within `COMMAND_COOLDOWN` of a calibration
+start is acknowledged without starting another. When the action fails, the
+request is not acknowledged and the failure is logged. Malformed and unknown
+commands are ignored.
+
+Talon shows its calibration on the macOS main display (the one with the menu
+bar), because it treats that display as the one the tracker is mounted on.
+
 ## Not supported
 
 - **Multiple monitors and secondary displays.** Gaze is normalized against the
-  main screen, which is what Talon calibrates against.
+  main screen, which is what Talon calibrates against. Calibration also always
+  appears on the main screen.
 - **Focal depth.** The tracker reports a gaze direction, not a depth. The 3D
   position is the first surface along the gaze ray.
 - **Packet history and replay.** Only the newest sample is kept.

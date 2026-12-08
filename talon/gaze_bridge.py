@@ -5,8 +5,11 @@ Streams the gaze point Talon receives from the eye tracker to a local UDP
 endpoint (default 127.0.0.1:5005) as one JSON object per datagram. Only
 loopback addresses are used; no gaze data leaves the machine.
 
+Also listens on 127.0.0.1:5006 for commands from Unity. The only command is
+"calibrate", which starts Talon's eye-tracker calibration.
+
 Install by symlinking this file into ~/.talon/user/. See README.md for the
-packet format.
+packet and command formats.
 
 Coordinate convention:
     x = 0 -> left edge,  x = 1 -> right edge
@@ -22,7 +25,7 @@ import socket
 import threading
 import time
 
-from talon import app, cron, ui
+from talon import actions, app, cron, ui
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -30,6 +33,20 @@ from talon import app, cron, ui
 
 HOST = "127.0.0.1"
 PORT = 5005
+
+# Port this script listens on for commands from Unity, bound to HOST only.
+COMMAND_PORT = 5006
+
+# A calibrate request within this many seconds of the last calibration start
+# is acknowledged without starting another, so a repeated click does not
+# restart a calibration in progress.
+COMMAND_COOLDOWN = 3.0
+
+# Interval at which received commands are run on Talon's main thread.
+COMMAND_POLL = "100ms"
+
+# Seconds between attempts to bind COMMAND_PORT while it is unavailable.
+COMMAND_RETRY = 2.0
 
 # 0 sends every frame the tracker produces (~90 Hz on a Tobii 4C); a positive value
 # caps the send rate. Validity transitions are sent regardless of the cap.
@@ -291,6 +308,9 @@ class Sender:
             sx, sy = point
             msg["sx"] = round(sx, 5)
             msg["sy"] = round(sy, 5)
+        cal = commands.last_cal_id
+        if cal is not None:
+            msg["cal"] = cal
         if screen is not None:
             msg["scr"] = [round(v, 1) for v in screen]
         if window is not None:
@@ -327,6 +347,150 @@ class Sender:
 
 
 sender = Sender()
+
+
+# --------------------------------------------------------------------------
+# Command listener (Unity -> Talon)
+# --------------------------------------------------------------------------
+
+
+class CommandListener:
+    """Receives commands from Unity and runs them on Talon's main thread.
+
+    A worker thread owns a UDP socket bound to HOST:COMMAND_PORT and only
+    records the newest request. A cron job on the main thread runs it, so no
+    Talon API is called from the worker thread. The id of the last handled
+    calibrate request is echoed in every gaze packet as "cal".
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread = None
+        self.sock = None
+        self.running = False
+        self.job = None
+        self.pending = None         # id of the newest unhandled request
+        self.last_cal_id = None     # id of the last handled request
+        self.last_start = None      # perf_counter() of the last calibration start
+        self.bind_error = ""
+        # counters reported by bridge_status()
+        self.received = 0
+        self.rejected = 0
+        self.calibrations = 0
+        self.coalesced = 0
+        self.failed = 0
+
+    def start(self):
+        if self.running:
+            return
+        self.running = True
+        self.thread = threading.Thread(
+            target=self._run, name="gaze_bridge_commands", daemon=True
+        )
+        self.thread.start()
+        if self.job is None:
+            self.job = cron.interval(COMMAND_POLL, self._tick)
+
+    def stop(self):
+        if self.job is not None:
+            cron.cancel(self.job)
+            self.job = None
+        if not self.running:
+            return
+        self.running = False
+        thread, self.thread = self.thread, None
+        if thread is not None:
+            thread.join(timeout=1.0)
+
+    # -- worker thread -----------------------------------------------------
+
+    def _run(self):
+        warned = False
+        while self.running:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.bind((HOST, COMMAND_PORT))
+                sock.settimeout(0.25)
+            except OSError as e:
+                sock.close()
+                self.bind_error = f"{type(e).__name__}: {e}"
+                if not warned:
+                    warned = True
+                    _warn(f"cannot listen on {HOST}:{COMMAND_PORT} "
+                          f"({self.bind_error}); retrying")
+                deadline = time.perf_counter() + COMMAND_RETRY
+                while self.running and time.perf_counter() < deadline:
+                    time.sleep(0.1)
+                continue
+            self.bind_error = ""
+            self.sock = sock
+            _log(f"listening for commands on {HOST}:{COMMAND_PORT}")
+            try:
+                while self.running:
+                    try:
+                        data = sock.recv(512)
+                    except socket.timeout:
+                        continue
+                    except OSError as e:
+                        _log("command receive failed:", e)
+                        continue
+                    self._accept(data)
+            finally:
+                self.sock = None
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    def _accept(self, data):
+        request = _parse_command(data)
+        if request is None:
+            self.rejected += 1
+            return
+        self.received += 1
+        with self.lock:
+            self.pending = request
+
+    # -- main thread -------------------------------------------------------
+
+    def _tick(self):
+        with self.lock:
+            request, self.pending = self.pending, None
+        if request is None:
+            return
+        now = time.perf_counter()
+        if (self.last_start is not None
+                and now - self.last_start < COMMAND_COOLDOWN):
+            self.coalesced += 1
+            self.last_cal_id = request
+            return
+        try:
+            actions.tracking.calibrate()
+        except Exception as e:
+            self.failed += 1
+            _warn("calibration failed to start:", repr(e))
+            return
+        self.calibrations += 1
+        self.last_start = now
+        self.last_cal_id = request
+        _warn(f"calibration started (request {request})")
+
+
+def _parse_command(data):
+    """Return the request id of a valid calibrate command, else None."""
+    try:
+        msg = json.loads(data.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(msg, dict) or msg.get("cmd") != "calibrate":
+        return None
+    request = msg.get("id")
+    if isinstance(request, bool) or not isinstance(request, int):
+        return None
+    return request
+
+
+commands = CommandListener()
 
 
 # --------------------------------------------------------------------------
@@ -468,13 +632,15 @@ def bridge_start():
         setattr(binding.module, _STASH_ATTR, bridge_stop)
     geometry.start()
     sender.start()
+    commands.start()
     binding.start()
-    _warn(f"streaming gaze to {HOST}:{PORT}")
+    _warn(f"streaming gaze to {HOST}:{PORT}, commands on {HOST}:{COMMAND_PORT}")
 
 
 def bridge_stop():
     """Unregister the gaze callback and shut down the sender."""
     binding.stop()
+    commands.stop()
     sender.stop()
     geometry.stop()
     _warn("stopped")
@@ -491,6 +657,11 @@ def bridge_status() -> str:
         f"  screen:   {screen}",
         f"  window:   {window} {title!r}",
         f"  last err: {sender.last_error or 'none'}",
+        f"commands <- {HOST}:{COMMAND_PORT}  "
+        f"{'listening' if commands.sock is not None else commands.bind_error or 'not listening'}",
+        f"  received: {commands.received}  rejected: {commands.rejected}  "
+        f"calibrations: {commands.calibrations}  coalesced: {commands.coalesced}  "
+        f"failed: {commands.failed}  last id: {commands.last_cal_id}",
     ])
 
 

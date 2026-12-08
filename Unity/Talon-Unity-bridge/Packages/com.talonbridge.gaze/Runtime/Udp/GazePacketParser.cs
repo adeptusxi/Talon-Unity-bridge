@@ -174,6 +174,14 @@ namespace TalonBridge.Gaze.Udp
                 return true;
             }
 
+            if (KeyIs(data, keyStart, keyLength, "cal"))
+            {
+                if (!ReadNumber(data, length, ref i, out double cal)) return Fail("bad cal");
+                packet.CalibrationAck = (int)cal;
+                packet.HasCalibrationAck = true;
+                return true;
+            }
+
             if (KeyIs(data, keyStart, keyLength, "scr"))
             {
                 if (!ReadRect(data, length, ref i, out Rect rect)) return Fail("bad scr");

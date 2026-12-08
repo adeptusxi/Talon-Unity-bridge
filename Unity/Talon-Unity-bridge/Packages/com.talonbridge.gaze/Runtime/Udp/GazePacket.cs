@@ -41,5 +41,9 @@ namespace TalonBridge.Gaze.Udp
 
         /// <summary>Title of the window Talon matched, or an empty string.</summary>
         public string WindowTitle;
+
+        /// <summary>Id of the last calibration request Talon handled.</summary>
+        public int CalibrationAck;
+        public bool HasCalibrationAck;
     }
 }

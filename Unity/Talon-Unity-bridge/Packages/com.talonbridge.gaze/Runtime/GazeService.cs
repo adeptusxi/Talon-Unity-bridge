@@ -32,10 +32,35 @@ namespace TalonBridge.Gaze
         public static double LastGazeTimestamp =>
             Active != null ? Active.LastTimestamp : 0d;
 
+        /// <summary>
+        /// Seconds since the active provider last received a valid sample.
+        /// Infinity when there is no active provider or it has never had a
+        /// valid sample. Follows the active provider when it changes.
+        /// </summary>
+        public static float TimeSinceValidSample =>
+            Active != null ? Active.TimeSinceValidSample : float.PositiveInfinity;
+
         public static GazeSample LastSample =>
             Active != null ? Active.LastSample : default;
 
         public static IReadOnlyList<IGazeProvider> RegisteredProviders => Providers;
+
+        /// <summary>
+        /// True when the active provider supports calibration requests and can
+        /// send one now. See <see cref="IGazeCalibration"/>.
+        /// </summary>
+        public static bool CanRequestCalibration =>
+            Active is IGazeCalibration calibration && calibration.CanRequestCalibration;
+
+        /// <summary>
+        /// Asks the active provider's tracking software to start calibrating.
+        /// Returns false if the active provider does not support it, or the
+        /// request could not be sent.
+        /// </summary>
+        public static bool RequestCalibration()
+        {
+            return Active is IGazeCalibration calibration && calibration.RequestCalibration();
+        }
 
         public static void Register(IGazeProvider provider)
         {

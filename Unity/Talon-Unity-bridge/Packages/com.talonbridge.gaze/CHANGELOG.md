@@ -50,6 +50,23 @@
   gameplay, and `GazeTrail`, the point history behind it.
 - `Gaze Shader Globals` and `Gaze Spectator View` entries in the
   `GameObject ▸ Talon Gaze Bridge` menu.
+- `GazeService.TimeSinceValidSample`, the active provider's time since its
+  last valid sample.
+- `GazeWorldPointer2D`, which casts the gaze ray against 2D colliders, each
+  at its own z, and reports the nearest `Collider2D` and the world position,
+  with a fallback plane when nothing is hit, and layer mask, max distance and
+  trigger settings. The package now
+  depends on `com.unity.modules.physics2d`.
+- `Gaze World Pointer 2D` entry in the `GameObject ▸ Talon Gaze Bridge` menu,
+  and a 2D section in `GazeMonitorWindow`.
+- 2D Interaction sample (`GazeWorldMarker2D`).
+- `IGazeCalibration`, an optional provider capability for starting the eye
+  tracker's calibration, implemented by `UdpGazeProvider`. Requests go to the
+  Talon script's command port on loopback (`Command Port`, 5006), and Talon
+  acknowledges them in the gaze stream (`cal`).
+- `GazeService.CanRequestCalibration` and `GazeService.RequestCalibration()`.
+- `GazeCalibrateButton`, which starts calibration from a uGUI `Button`.
+- A Calibration section in `GazeMonitorWindow` with a request button.
 
 ### Fixed
 - `GazePointer`, `GazeWorldPointer` and `GazeCanvasCursor` repeated a component

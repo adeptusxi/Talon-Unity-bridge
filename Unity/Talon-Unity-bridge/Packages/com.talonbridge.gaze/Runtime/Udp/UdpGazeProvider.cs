@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using UnityEngine;
 
@@ -13,17 +14,35 @@ namespace TalonBridge.Gaze.Udp
     /// only the newest sample; the main thread picks that up in
     /// <see cref="Poll"/> and publishes it. No Unity API is touched off the main
     /// thread, and the steady state allocates nothing per packet.
+    ///
+    /// Calibration requests go the other way: a small command datagram sent
+    /// from the main thread to the bridge's command port on loopback. The
+    /// bridge acknowledges by echoing the request id in later gaze packets.
     /// </summary>
     [AddComponentMenu("Talon Gaze Bridge/UDP Gaze Provider")]
-    public sealed class UdpGazeProvider : GazeProviderBase
+    public sealed class UdpGazeProvider : GazeProviderBase, IGazeCalibration
     {
         private const int ReceiveBufferSize = 2048;
+
+        // Talon is considered running while packets (heartbeats included)
+        // arrived within this many seconds.
+        private const float BridgeAliveWindow = 1f;
 
         [Header("Connection")]
         [Tooltip("Port the Talon bridge sends to. The socket binds to the " +
                  "loopback interface only.")]
         [SerializeField]
         private int port = 5005;
+
+        [Tooltip("Port the Talon bridge listens on for commands such as " +
+                 "calibration. Commands are sent to the loopback interface only.")]
+        [SerializeField]
+        private int commandPort = 5006;
+
+        [Tooltip("Seconds to wait for Talon to acknowledge a calibration request.")]
+        [SerializeField]
+        [Min(0.5f)]
+        private float calibrationAckTimeout = 3f;
 
         [Tooltip("Seconds between attempts to reopen the socket after a failure.")]
         [SerializeField]
@@ -59,6 +78,18 @@ namespace TalonBridge.Gaze.Udp
         private float rateWindowStartTime;
         private float lastPacketRealtime = float.NegativeInfinity;
 
+        private Socket commandSocket;
+        private IPEndPoint commandEndPoint;
+        private int lastRequestedCalibration = -1;
+        private int pendingCalibration = -1;
+        private float pendingCalibrationSince;
+        private int observedCalibrationAck = -1;
+        private int lastAcknowledgedCalibration = -1;
+
+        public event Action CalibrationAcknowledged;
+
+        public event Action CalibrationTimedOut;
+
         public GazeDiagnostics Diagnostics => diagnostics;
 
         public GazeCoordinateMapper Mapper => mapper;
@@ -81,6 +112,74 @@ namespace TalonBridge.Gaze.Udp
         {
             get => port;
             set => port = value;
+        }
+
+        /// <summary>Port calibration commands are sent to on loopback.</summary>
+        public int CommandPort
+        {
+            get => commandPort;
+            set => commandPort = value;
+        }
+
+        public bool CanRequestCalibration =>
+            running && Time.realtimeSinceStartup - lastPacketRealtime < BridgeAliveWindow;
+
+        public bool CalibrationPending => pendingCalibration >= 0;
+
+        public int LastAcknowledgedCalibration => lastAcknowledgedCalibration;
+
+        public bool RequestCalibration()
+        {
+            if (!CanRequestCalibration)
+            {
+                return false;
+            }
+
+            // Ids continue from the highest one Talon has echoed, so a request
+            // from a restarted game is not mistaken for an older acknowledgement.
+            int id = Math.Max(lastRequestedCalibration, observedCalibrationAck) + 1;
+            if (id < 1)
+            {
+                id = 1;
+            }
+
+            try
+            {
+                if (commandSocket == null)
+                {
+                    commandSocket = new Socket(
+                        AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                    {
+                        Blocking = false,
+                    };
+                }
+
+                if (commandEndPoint == null || commandEndPoint.Port != commandPort)
+                {
+                    commandEndPoint = new IPEndPoint(IPAddress.Loopback, commandPort);
+                }
+
+                byte[] payload = Encoding.UTF8.GetBytes(
+                    $"{{\"v\":1,\"cmd\":\"calibrate\",\"id\":{id}}}");
+                commandSocket.SendTo(payload, commandEndPoint);
+            }
+            catch (Exception e)
+            {
+                diagnostics.LastError = $"calibration request failed: {e.GetType().Name}: {e.Message}";
+                Log(diagnostics.LastError);
+                CloseCommandSocket();
+                return false;
+            }
+
+            lastRequestedCalibration = id;
+            if (pendingCalibration < 0)
+            {
+                pendingCalibration = id;
+            }
+
+            pendingCalibrationSince = Time.realtimeSinceStartup;
+            Log($"calibration requested (id {id})");
+            return true;
         }
 
         protected override void OnEnable()
@@ -152,6 +251,16 @@ namespace TalonBridge.Gaze.Udp
             {
                 hasLatestPacket = false;
             }
+
+            CloseCommandSocket();
+            pendingCalibration = -1;
+        }
+
+        private void CloseCommandSocket()
+        {
+            Socket toClose = commandSocket;
+            commandSocket = null;
+            CloseSocket(toClose);
         }
 
         private static void CloseSocket(Socket target)
@@ -295,11 +404,14 @@ namespace TalonBridge.Gaze.Udp
             if (!received)
             {
                 UpdateRate();
+                CheckCalibrationTimeout();
                 return;
             }
 
             float now = Time.realtimeSinceStartup;
             lastPacketRealtime = now;
+            UpdateCalibrationAck(packet);
+            CheckCalibrationTimeout();
             diagnostics.LastPacketLatency = packet.WallTime > 0d ? arrival - packet.WallTime : 0d;
             UpdateRate();
 
@@ -324,6 +436,40 @@ namespace TalonBridge.Gaze.Udp
                 insideSurface,
                 packet.SourceTimestamp,
                 now));
+        }
+
+        private void UpdateCalibrationAck(in GazePacket packet)
+        {
+            if (!packet.HasCalibrationAck)
+            {
+                return;
+            }
+
+            observedCalibrationAck = packet.CalibrationAck;
+
+            // Talon may coalesce several requests and echo only the newest.
+            if (pendingCalibration >= 0
+                && observedCalibrationAck >= pendingCalibration
+                && observedCalibrationAck <= lastRequestedCalibration)
+            {
+                lastAcknowledgedCalibration = observedCalibrationAck;
+                pendingCalibration = -1;
+                Log($"calibration acknowledged (id {lastAcknowledgedCalibration})");
+                CalibrationAcknowledged?.Invoke();
+            }
+        }
+
+        private void CheckCalibrationTimeout()
+        {
+            if (pendingCalibration < 0
+                || Time.realtimeSinceStartup - pendingCalibrationSince < calibrationAckTimeout)
+            {
+                return;
+            }
+
+            Log($"calibration request {pendingCalibration} was not acknowledged");
+            pendingCalibration = -1;
+            CalibrationTimedOut?.Invoke();
         }
 
         private void UpdateRate()
