@@ -374,11 +374,24 @@ the calibration, not that it completed.
 
 | Component | Use |
 | --- | --- |
-| `GazeDebugCursor` | IMGUI crosshair at the gaze position. No scene setup; for diagnostics. |
+| `GazeDebugCursor` | IMGUI crosshair or a sprite at the gaze position. No scene setup; for diagnostics. |
 | `GazeCanvasCursor` | Moves a UI element to the gaze position. `Smoothing` is cosmetic and does not affect the gaze other systems read. |
 
 Both only show where gaze is. Coordinates, validity, targets and diagnostics
 live in the Talon Gaze Monitor.
+
+To use your own image as the debug cursor, set its `Texture Type` to
+`Sprite (2D and UI)` in the import settings and drag it into `Sprite` on the
+`GazeDebugCursor`. An empty `Sprite` draws the crosshair.
+
+| Setting | Effect |
+| --- | --- |
+| `Sprite` | Drawn instead of the crosshair with its pivot at the gaze position. |
+| `Tint Sprite` | Multiply the sprite by `Valid Color` or `Invalid Color`; works best with a white sprite. Off keeps the sprite's own colors and only applies the alpha of `Invalid Color` while gaze is invalid. |
+| `Size` | Length of the sprite's longer side in screen pixels. Proportions are kept. |
+
+If the sprite is packed in a Sprite Atlas, turn off `Allow Rotation` on the
+atlas.
 
 ## Talon Gaze Monitor
 
@@ -417,7 +430,7 @@ Import from the Samples tab in Package Manager.
 | Symptom | Cause |
 | --- | --- |
 | No gaze at all | Talon not running, or the bridge script not started. The monitor's `Socket` row shows whether the port is bound, and `Rate` whether packets arrive. |
-| `LastError` reports the port is in use | Another process holds the port. Only one receiver can bind it, so stop `tools/gaze_monitor.py` before entering play mode. |
+| `LastError` reports the port is in use | Another process holds the port. Only one receiver can bind it: stop `tools/gaze_monitor.py`, and keep only one Unity project with a gaze rig in play mode at a time. |
 | Gaze lands offset in the editor | `Source` under `Mapper` is not `Auto` or `GameView`. Talon sees the whole editor window, not the Game view. |
 | Packets arrive but gaze is invalid | Gaze is outside the game surface and `Require Inside Surface` is on, or the tracker has lost the eyes. |
 | Gaze moves but no UI reacts | The scene has no `EventSystem`, the UI elements have no `GazeInteractable`, or the pointer has no `GazeUIInteractor`. The console warns about the last one. |
@@ -426,6 +439,7 @@ Import from the Samples tab in Package Manager.
 | `ParseErrors` climbing | Something other than the bridge is sending to the port. |
 | Calibrate button stays disabled | Talon is not running, the bridge script is an older version without the command listener, or the active provider is `MouseGazeProvider`. |
 | Calibration request times out | The Talon script cannot bind `COMMAND_PORT` (see `~/.talon/talon.log`), `Command Port` does not match it, or no tracker is attached. |
+| Calibration screen stays grey with no dots | Talon is getting no gaze from the tracker; it draws the dots only once gaze arrives. Check that the tracker sees your eyes and is on the macOS main display. If calibrating from Talon's own menu does the same, the problem is in Talon or the tracker setup, not the bridge. |
 | Calibration appears on another monitor | Talon always calibrates on the macOS main display. Move the game there, or make the tracker's monitor the main display. |
 | Shader effects do not react | No enabled `GazeShaderGlobals` in the scene. For world-space effects, its `World Pointer` is empty or the gaze ray hits no collider. |
 | Spectator cursor is hard to see | White on a light background. Enable `Show Outline` or change `Cursor Color`. |

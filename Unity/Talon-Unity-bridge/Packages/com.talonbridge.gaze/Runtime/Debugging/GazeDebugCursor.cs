@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.Sprites;
 
 namespace TalonBridge.Gaze
 {
@@ -21,10 +22,20 @@ namespace TalonBridge.Gaze
         [SerializeField]
         private bool showWhenInvalid = true;
 
+        [Tooltip("Optional. Drawn instead of the crosshair.")]
+        [SerializeField]
+        private Sprite sprite = null;
+
+        [Tooltip("Multiply the sprite by Valid Color or Invalid Color.")]
+        [SerializeField]
+        private bool tintSprite = false;
+
+        [Tooltip("Length of the crosshair's lines, or of the sprite's longer side in screen pixels.")]
         [SerializeField]
         [Min(4f)]
         private float size = 28f;
 
+        [Tooltip("Thickness of the crosshair's lines. Not used with a sprite.")]
         [SerializeField]
         [Min(1f)]
         private float thickness = 2f;
@@ -41,6 +52,15 @@ namespace TalonBridge.Gaze
         {
             get => showCursor;
             set => showCursor = value;
+        }
+
+        /// <summary>
+        /// Sprite drawn at the gaze position. Null draws the crosshair.
+        /// </summary>
+        public Sprite Sprite
+        {
+            get => sprite;
+            set => sprite = value;
         }
 
         private IGazeProvider Source => provider != null ? provider : GazeService.Active;
@@ -71,7 +91,49 @@ namespace TalonBridge.Gaze
             Vector2 normalized = source.NormalizedPosition;
             var point = new Vector2(normalized.x * Screen.width, normalized.y * Screen.height);
 
-            DrawCrosshair(point, valid ? validColor : invalidColor);
+            Color color = valid ? validColor : invalidColor;
+            if (sprite == null)
+            {
+                DrawCrosshair(point, color);
+                return;
+            }
+
+            if (!tintSprite)
+            {
+                color = new Color(1f, 1f, 1f, valid ? 1f : invalidColor.a);
+            }
+
+            DrawSprite(point, color);
+        }
+
+        private void DrawSprite(Vector2 point, Color color)
+        {
+            Texture2D texture = sprite.texture;
+            if (texture == null)
+            {
+                return;
+            }
+
+            Vector2 spriteSize = sprite.rect.size;
+            float scale = size / Mathf.Max(spriteSize.x, spriteSize.y);
+
+            Vector2 pivot = sprite.pivot;
+            float left = point.x - pivot.x * scale;
+            float top = point.y - (spriteSize.y - pivot.y) * scale;
+
+            Vector4 padding = DataUtility.GetPadding(sprite);
+            var area = new Rect(
+                left + padding.x * scale,
+                top + padding.w * scale,
+                (spriteSize.x - padding.x - padding.z) * scale,
+                (spriteSize.y - padding.y - padding.w) * scale);
+
+            Vector4 uv = DataUtility.GetOuterUV(sprite);
+
+            Color previous = GUI.color;
+            GUI.color = color;
+            GUI.DrawTextureWithTexCoords(area, texture, Rect.MinMaxRect(uv.x, uv.y, uv.z, uv.w));
+            GUI.color = previous;
         }
 
         private void DrawCrosshair(Vector2 point, Color color)
